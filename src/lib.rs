@@ -1,187 +1,216 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-repository-synchronization: repository synchronization component model.
+//! SigmaOS-repository-synchronization: package-repository mirror sync.
 //!
-//! Real implementation: repositorys, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Real implementation over `rsync`: named mirrors of package pools
+//! (deb mirror trees, Arch repo dirs) with `--delete`/`--times`/
+//! `--compress` semantics, dry-run verification via `-n
+//! --itemize-changes`, and a TSV config store under XDG config.
+//!
+//! Binary is `SIGMAOS_RSYNC` or `rsync`.
 
-use std::collections::BTreeMap;
-use std::fmt;
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 
+/// One configured mirror.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Repository {
-    pub id: String,
+pub struct Mirror {
+    /// Mirror name (unique).
     pub name: String,
-    pub kind: String,
-    pub detail: String,
+    /// Source: `rsync://host/path`, `host:path` (ssh), or local path.
+    pub source: String,
+    /// Local destination directory.
+    pub dest: String,
+    /// rsync option tokens (`delete`, `times`, `compress`, `perms`,
+    /// `links`, `update`, `checksum`) plus `exclude:PATTERN` entries.
+    pub opts: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
-}
+impl Mirror {
+    /// Serialize to the TSV store line.
+    pub fn to_line(&self) -> String {
+        format!(
+            "{}\t{}\t{}\t{}",
+            self.name,
+            self.source,
+            self.dest,
+            self.opts.join(",")
+        )
+    }
 
-#[derive(Debug)]
-pub enum RepositorySynchronizationError {
-    EmptyRepositoryName,
-    DuplicateRepository(String),
-    EmptyEventSubject,
-    /// Filesystem failure during store persistence.
-    Io(std::io::Error),
-    /// A malformed line in the store file (1-based line number).
-    CorruptLine(usize),
-}
-
-impl fmt::Display for RepositorySynchronizationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyRepositoryName => write!(f, "repository name must not be empty"),
-            Self::DuplicateRepository(id) => write!(f, "duplicate repository {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
+    /// Parse one TSV line. Returns `None` for comments/blank lines.
+    pub fn parse_line(line: &str) -> Option<Result<Self, String>> {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            return None;
         }
-    }
-}
-
-impl std::error::Error for RepositorySynchronizationError {}
-
-pub struct RepositorySynchronization {
-    pub name: String,
-    repositorys: BTreeMap<String, Repository>,
-    events: BTreeMap<String, Event>,
-}
-
-impl RepositorySynchronization {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            repositorys: BTreeMap::new(),
-            events: BTreeMap::new(),
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() < 3 {
+            return Some(Err(format!("bad mirror line: {line:?}")));
         }
-    }
-
-    pub fn add_repository(
-        &mut self,
-        item: Repository,
-    ) -> Result<(), RepositorySynchronizationError> {
-        if item.name.trim().is_empty() {
-            return Err(RepositorySynchronizationError::EmptyRepositoryName);
-        }
-        let id = item.id.clone();
-        if self.repositorys.contains_key(&id) {
-            return Err(RepositorySynchronizationError::DuplicateRepository(
-                id.clone(),
-            ));
-        }
-        self.repositorys.insert(id, item);
-        Ok(())
-    }
-
-    pub fn repository_count(&self) -> usize {
-        self.repositorys.len()
-    }
-
-    pub fn get_repository(&self, id: &str) -> Option<&Repository> {
-        self.repositorys.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), RepositorySynchronizationError> {
-        if event.subject.trim().is_empty() {
-            return Err(RepositorySynchronizationError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-
-    /// Iterate over stored repositorys in id order.
-    pub fn repositorys(&self) -> impl Iterator<Item = &Repository> {
-        self.repositorys.values()
-    }
-
-    /// Iterate over recorded events in id order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist repositorys and events to `path` in a tab-separated text
-    /// format. Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for m in self.repositorys.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&m.id),
-                flat(&m.name),
-                flat(&m.kind),
-                flat(&m.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load repositorys and events previously written by
-    /// [`RepositorySynchronization::save_to`]. A missing file yields an empty store;
-    /// malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, RepositorySynchronizationError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(RepositorySynchronizationError::Io(e)),
+        let opts = if f.len() > 3 && !f[3].trim().is_empty() {
+            f[3].split(',').map(|s| s.trim().to_string()).collect()
+        } else {
+            Vec::new()
         };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || RepositorySynchronizationError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_repository(Repository {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
+        Some(Ok(Self {
+            name: f[0].to_string(),
+            source: f[1].to_string(),
+            dest: f[2].to_string(),
+            opts,
+        }))
+    }
+}
+
+/// Default config path: `$SIGMAOS_MIRROR_CONF`, else
+/// `$XDG_CONFIG_HOME/sigmaos/repo-mirrors.conf`, else
+/// `~/.config/sigmaos/repo-mirrors.conf`.
+pub fn config_path() -> PathBuf {
+    if let Ok(p) = std::env::var("SIGMAOS_MIRROR_CONF") {
+        if !p.is_empty() {
+            return PathBuf::from(p);
+        }
+    }
+    let base = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|h| PathBuf::from(h).join(".config"))
+        })
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    base.join("sigmaos").join("repo-mirrors.conf")
+}
+
+/// Load all mirrors from the config file (missing file = empty list).
+pub fn load_mirrors() -> io::Result<Vec<Mirror>> {
+    let path = config_path();
+    let text = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut mirrors = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        if let Some(parsed) = Mirror::parse_line(line) {
+            match parsed {
+                Ok(m) => mirrors.push(m),
+                Err(e) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("{}:{}: {e}", path.display(), n + 1),
+                    ));
                 }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
             }
         }
-        Ok(store)
+    }
+    Ok(mirrors)
+}
+
+/// Persist mirrors atomically (write temp + rename).
+pub fn save_mirrors(mirrors: &[Mirror]) -> io::Result<()> {
+    let path = config_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut text = String::from("# sigmaos repo mirrors — name<TAB>source<TAB>dest<TAB>opts\n");
+    for m in mirrors {
+        text.push_str(&m.to_line());
+        text.push('\n');
+    }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, &path)
+}
+
+/// Add or replace a mirror by name.
+pub fn upsert_mirror(m: Mirror) -> io::Result<()> {
+    let mut mirrors = load_mirrors()?;
+    if let Some(existing) = mirrors.iter_mut().find(|x| x.name == m.name) {
+        *existing = m;
+    } else {
+        mirrors.push(m);
+    }
+    save_mirrors(&mirrors)
+}
+
+/// Remove a mirror by name; `Ok(false)` when absent.
+pub fn remove_mirror(name: &str) -> io::Result<bool> {
+    let mut mirrors = load_mirrors()?;
+    let before = mirrors.len();
+    mirrors.retain(|m| m.name != name);
+    if mirrors.len() == before {
+        return Ok(false);
+    }
+    save_mirrors(&mirrors)?;
+    Ok(true)
+}
+
+fn rsync_bin() -> String {
+    std::env::var("SIGMAOS_RSYNC")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "rsync".to_string())
+}
+
+/// Map option tokens to rsync flags.
+fn rsync_args(m: &Mirror, dry_run: bool) -> Vec<String> {
+    let mut args = vec![
+        "-rt".to_string(), // recursive + times by default
+        "--stats".to_string(),
+    ];
+    if dry_run {
+        args.push("-n".to_string());
+        args.push("--itemize-changes".to_string());
+    }
+    for opt in &m.opts {
+        match opt.as_str() {
+            "delete" => args.push("--delete".to_string()),
+            "compress" | "z" => args.push("-z".to_string()),
+            "perms" => args.push("-p".to_string()),
+            "links" => args.push("-l".to_string()),
+            "update" => args.push("-u".to_string()),
+            "checksum" => args.push("-c".to_string()),
+            "verbose" | "v" => args.push("-v".to_string()),
+            s if s.starts_with("exclude:") => {
+                args.push("--exclude".to_string());
+                args.push(s[8..].to_string());
+            }
+            s if s.starts_with("include:") => {
+                args.push("--include".to_string());
+                args.push(s[8..].to_string());
+            }
+            _ => {}
+        }
+    }
+    args.push(format!("{}/", m.source.trim_end_matches('/')));
+    args.push(format!("{}/", m.dest.trim_end_matches('/')));
+    args
+}
+
+/// Run one mirror sync (or dry-run when `dry_run`). Returns rsync's
+/// combined output.
+pub fn sync(m: &Mirror, dry_run: bool) -> io::Result<String> {
+    let args = rsync_args(m, dry_run);
+    let out = Command::new(rsync_bin())
+        .args(&args)
+        .stdin(Stdio::null())
+        .output()?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    if out.status.success() {
+        Ok(text)
+    } else {
+        Err(io::Error::other(format!(
+            "rsync failed ({}): {}",
+            out.status,
+            text.trim()
+        )))
     }
 }
 
@@ -189,61 +218,94 @@ impl RepositorySynchronization {
 mod tests {
     use super::*;
 
-    fn sample_repository(id: &str, name: &str) -> Repository {
-        Repository {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
-    }
-
     #[test]
-    fn test_create() {
-        let m = RepositorySynchronization::new("RepositorySynchronization");
-        assert_eq!(m.name, "RepositorySynchronization");
-        assert_eq!(m.repository_count(), 0);
-        assert_eq!(m.event_count(), 0);
-    }
-
-    #[test]
-    fn test_add_repository() {
-        let mut m = RepositorySynchronization::new("RepositorySynchronization");
-        m.add_repository(sample_repository("a1", "Alpha")).unwrap();
-        assert_eq!(m.repository_count(), 1);
-        assert!(m.get_repository("a1").is_some());
-    }
-
-    #[test]
-    fn test_empty_name_rejected() {
-        let mut m = RepositorySynchronization::new("RepositorySynchronization");
-        assert!(m.add_repository(sample_repository("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = RepositorySynchronization::new("RepositorySynchronization");
-        m.add_repository(sample_repository("x", "One")).unwrap();
-        assert!(m.add_repository(sample_repository("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = RepositorySynchronization::new("RepositorySynchronization");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
+    fn mirror_line_roundtrip() {
+        let m = Mirror {
+            name: "debian".into(),
+            source: "rsync://ftp.debian.org/debian".into(),
+            dest: "/srv/mirror/debian".into(),
+            opts: vec!["delete".into(), "compress".into(), "exclude:*.tmp".into()],
         };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
+        let parsed = Mirror::parse_line(&m.to_line()).unwrap().unwrap();
+        assert_eq!(parsed, m);
+        assert!(Mirror::parse_line("# comment").is_none());
+        assert!(Mirror::parse_line("bad line").unwrap().is_err());
+    }
+
+    #[test]
+    fn config_store_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("sigmir-{}", std::process::id()));
+        std::env::set_var("SIGMAOS_MIRROR_CONF", dir.join("mirrors.conf"));
+        upsert_mirror(Mirror {
+            name: "a".into(),
+            source: "src/a".into(),
+            dest: "dst/a".into(),
+            opts: vec!["delete".into()],
+        })
+        .unwrap();
+        upsert_mirror(Mirror {
+            name: "b".into(),
+            source: "src/b".into(),
+            dest: "dst/b".into(),
+            opts: vec![],
+        })
+        .unwrap();
+        // upsert replaces
+        upsert_mirror(Mirror {
+            name: "a".into(),
+            source: "src/a2".into(),
+            dest: "dst/a".into(),
+            opts: vec![],
+        })
+        .unwrap();
+        let mirrors = load_mirrors().unwrap();
+        assert_eq!(mirrors.len(), 2);
+        assert_eq!(mirrors[0].source, "src/a2");
+        assert!(remove_mirror("b").unwrap());
+        assert!(!remove_mirror("b").unwrap());
+        std::env::remove_var("SIGMAOS_MIRROR_CONF");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rsync_args_shape() {
+        let m = Mirror {
+            name: "x".into(),
+            source: "host:/pool".into(),
+            dest: "/srv/pool".into(),
+            opts: vec!["delete".into(), "compress".into(), "exclude:*.tmp".into()],
         };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+        let args = rsync_args(&m, true);
+        let joined = args.join(" ");
+        assert!(joined.contains("--delete"));
+        assert!(joined.contains("-z"));
+        assert!(joined.contains("-n"));
+        assert!(joined.contains("--itemize-changes"));
+        assert!(joined.contains("host:/pool/"));
+        assert!(joined.contains("/srv/pool/"));
+    }
+
+    #[test]
+    fn sync_local_dry_run() {
+        let dir = std::env::temp_dir().join(format!("sigsync-{}", std::process::id()));
+        let src = dir.join("src");
+        let dst = dir.join("dst");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(src.join("Packages.gz"), b"data").unwrap();
+        let m = Mirror {
+            name: "local".into(),
+            source: src.display().to_string(),
+            dest: dst.display().to_string(),
+            opts: vec!["delete".into()],
+        };
+        // Dry run reports the new file without writing it.
+        let out = sync(&m, true).unwrap();
+        assert!(out.contains("Packages.gz") || out.contains("file list"));
+        assert!(!dst.join("Packages.gz").exists());
+        // Real sync writes it.
+        sync(&m, false).unwrap();
+        assert!(dst.join("Packages.gz").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
