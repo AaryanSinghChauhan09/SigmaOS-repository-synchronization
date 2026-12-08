@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-repository-synchronization — repo mirror sync CLI.
 //!
 //! Commands:
