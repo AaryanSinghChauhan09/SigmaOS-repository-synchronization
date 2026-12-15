@@ -20,9 +20,7 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-repo-sync <command>\n\
+const USAGE: &str = "usage: sigmaos-repo-sync <command>\n\
          \n\
          commands:\n\
          \x20 list\n\
@@ -32,15 +30,22 @@ fn usage() -> ! {
          \x20 remove <name>\n\
          \x20 sync <name> [--dry-run]\n\
          \x20 check <name>\n\
-         \x20 path"
-    );
+         \x20 path";
+
+fn usage() -> ! {
+    eprintln!("{USAGE}");
     std::process::exit(2);
+}
+
+fn help() -> ! {
+    println!("{USAGE}");
+    std::process::exit(0);
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
+        help();
     }
     let Some((cmd, rest)) = args.split_first() else {
         usage();
