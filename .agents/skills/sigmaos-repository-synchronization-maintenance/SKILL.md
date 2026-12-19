@@ -1,6 +1,6 @@
 ---
 name: sigmaos-repository-synchronization-maintenance
-description: Maintain SigmaOS-repository-synchronization (system): Repository Synchronization
+description: "Maintain SigmaOS-repository-synchronization (system): Repository Synchronization"
 ---
 
 # SigmaOS-repository-synchronization Maintenance & Parity Skill
