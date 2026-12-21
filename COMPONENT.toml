@@ -7,7 +7,7 @@ description = "Repository Synchronization"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-repository-synchronization"]
 depends_on = []
 
 [maturity]
