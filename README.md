@@ -1,6 +1,6 @@
 # SigmaOS-repository-synchronization
 
-- **Description:** Repository Synchronization
+- **Description:** Package-repository mirror sync.
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~451 non-empty LOC
 - **Tests:** `tests/` present

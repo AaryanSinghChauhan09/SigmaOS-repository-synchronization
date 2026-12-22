@@ -1,6 +1,6 @@
 # SigmaOS-repository-synchronization Component Wiki
 
-Repository Synchronization
+Package-repository mirror sync.
 
 ## Component contract
 

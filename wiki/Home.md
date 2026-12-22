@@ -1,10 +1,10 @@
 # SigmaOS-repository-synchronization
 
-Repository Synchronization
+Package-repository mirror sync.
 
 ## Overview
 
-`SigmaOS-repository-synchronization` — Repository Synchronization. It follows the fleet-wide
+`SigmaOS-repository-synchronization` — Package-repository mirror sync.. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 

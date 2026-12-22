@@ -3,7 +3,7 @@ name = "SigmaOS-repository-synchronization"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "Repository Synchronization"
+description = "Package-repository mirror sync."
 upstream = []
 
 [contract]
