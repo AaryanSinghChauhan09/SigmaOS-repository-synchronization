@@ -3,7 +3,7 @@ name = "SigmaOS-repository-synchronization"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "SigmaOS repository-synchronization component - package_infra"
+description = "Package-repository mirror sync."
 
 [lib]
 name = "repository_synchronization"
