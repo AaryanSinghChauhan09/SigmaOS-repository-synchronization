@@ -4,7 +4,7 @@ Repository Synchronization
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-repository-synchronization`
 - **Maturity:** Implemented
 - **Language:** rust
 
